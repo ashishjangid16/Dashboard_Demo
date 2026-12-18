@@ -15,8 +15,10 @@ const optionalKeys = [
   'SLACK_SIGNING_SECRET',
   'SLACK_CHANNEL_ID',
   'SLACK_SOCKET_MODE',
+  'NVIDIA_API_KEY',
+  'NIM_API_KEY',
+  'NVIDIA_NIM_MODEL',
   'OPENAI_API_KEY',
-  'OPENAI_MODEL',
 ];
 
 let hasMissingValue = false;

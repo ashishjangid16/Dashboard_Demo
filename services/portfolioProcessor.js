@@ -5,9 +5,10 @@ const portfolioData = require('../data/portfolio.data');
 
 const WINDOW_HOURS = Number(process.env.PROCESSING_WINDOW_HOURS || 2);
 const PROJECTS = ['Axis Bank', 'Amar Chitra Katha'];
-const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-5.1';
-const OPENAI_FALLBACK_MODELS = [...new Set([OPENAI_MODEL, 'gpt-5.1', 'gpt-4.1-mini', 'gpt-4o-mini'])];
-const OPENAI_API_URL = 'https://api.openai.com/v1/responses';
+const NVIDIA_NIM_MODEL =
+  process.env.NVIDIA_NIM_MODEL ||
+  'meta/llama-3.3-70b-instruct';
+const NVIDIA_NIM_API_URL = 'https://integrate.api.nvidia.com/v1/chat/completions';
 const HEALTH_ORDER = {
   'on-track': 1,
   'at-risk': 2,
@@ -311,23 +312,34 @@ const inferHealthChange = (previousStatus, nextStatus) => {
   return 'unchanged';
 };
 
+const getNvidiaApiKey = () =>
+  process.env.NVIDIA_API_KEY ||
+  process.env.NIM_API_KEY ||
+  process.env.OPENAI_API_KEY;
+const hasNvidiaApiKey = () => Boolean(getNvidiaApiKey());
+
 const extractResponseText = (responseBody) => {
-  if (typeof responseBody.output_text === 'string') {
-    return responseBody.output_text;
+  const content = responseBody.choices?.[0]?.message?.content;
+
+  if (typeof content === 'string') {
+    return content;
   }
 
-  const contentItems = responseBody.output
-    ?.flatMap((item) => item.content || [])
-    ?.map((content) => content.text || content.output_text)
-    ?.filter(Boolean);
+  if (Array.isArray(content)) {
+    return content
+      .map((item) => item.text)
+      .filter(Boolean)
+      .join('');
+  }
 
-  return contentItems?.[0] || null;
+  return null;
 };
 
-const requestOpenAIInsight = async ({ model, payload }) => {
+const requestNvidiaNimInsight = async ({ payload }) => {
   const systemPrompt = [
     'You analyze Slack messages for project portfolio health.',
-    'Return only the requested JSON schema.',
+    'Return only a JSON object matching this schema:',
+    JSON.stringify(INSIGHT_SCHEMA),
     'Do not invent facts. Use null when unknown.',
     'Evidence Slack message IDs must come only from the supplied messages.',
     'Ignore GitHub because this run is Slack-only.',
@@ -353,15 +365,15 @@ const requestOpenAIInsight = async ({ model, payload }) => {
     'If needs_review.show=true and no credible recovery plan exists, recovery_plan.show must be false. Use next_actions for the review/alignment step.',
   ].join('\n');
 
-  const response = await fetch(OPENAI_API_URL, {
+  const response = await fetch(NVIDIA_NIM_API_URL, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+      Authorization: `Bearer ${getNvidiaApiKey()}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      model,
-      input: [
+      model: NVIDIA_NIM_MODEL,
+      messages: [
         {
           role: 'system',
           content: systemPrompt,
@@ -371,30 +383,26 @@ const requestOpenAIInsight = async ({ model, payload }) => {
           content: JSON.stringify(payload),
         },
       ],
-      text: {
-        format: {
-          type: 'json_schema',
-          name: 'project_activity_insight',
-          strict: true,
-          schema: INSIGHT_SCHEMA,
-        },
-      },
+      response_format: { type: 'json_object' },
     }),
   });
 
   const responseBody = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    const message = responseBody.error?.message || `OpenAI request failed with status ${response.status}`;
+    const message =
+      responseBody.error?.message ||
+      responseBody.detail ||
+      `NVIDIA NIM request failed with status ${response.status}`;
     throw new Error(message);
   }
 
   return responseBody;
 };
 
-const analyzeWithOpenAI = async ({ projectName, messages, previousSnapshot }) => {
-  if (!process.env.OPENAI_API_KEY) {
-    throw new Error('OPENAI_API_KEY is missing from .env. Add it before running npm run process:slack.');
+const analyzeWithNvidiaNim = async ({ projectName, messages, previousSnapshot }) => {
+  if (!getNvidiaApiKey()) {
+    throw new Error('NVIDIA_API_KEY is missing from .env. Add it before running npm run process:slack.');
   }
 
   const payload = {
@@ -418,28 +426,12 @@ const analyzeWithOpenAI = async ({ projectName, messages, previousSnapshot }) =>
     })),
   };
 
-  let responseBody = null;
-  let selectedModel = null;
-  const errors = [];
-
-  for (const model of OPENAI_FALLBACK_MODELS) {
-    try {
-      responseBody = await requestOpenAIInsight({ model, payload });
-      selectedModel = model;
-      break;
-    } catch (error) {
-      errors.push(`${model}: ${error.message}`);
-    }
-  }
-
-  if (!responseBody) {
-    throw new Error(`OpenAI request failed for all configured models. ${errors.join(' | ')}`);
-  }
+  const responseBody = await requestNvidiaNimInsight({ payload });
 
   const outputText = extractResponseText(responseBody);
 
   if (!outputText) {
-    throw new Error('OpenAI response did not include parseable output text.');
+    throw new Error('NVIDIA NIM response did not include parseable output text.');
   }
 
   const insight = JSON.parse(outputText);
@@ -448,8 +440,8 @@ const analyzeWithOpenAI = async ({ projectName, messages, previousSnapshot }) =>
     ...insight,
     health_change: inferHealthChange(previousSnapshot.health_status, insight.health_status),
     llm_raw_response: {
-      mode: 'openai-responses',
-      model: selectedModel,
+      mode: 'nvidia-nim-chat-completions',
+      model: NVIDIA_NIM_MODEL,
       response_id: responseBody.id || null,
       usage: responseBody.usage || null,
     },
@@ -698,7 +690,7 @@ const processProject = async (client, { projectName, windowStart, windowEnd }) =
     return { projectName, status: 'skipped', messageCount: 0 };
   }
 
-  const insight = await analyzeWithOpenAI({ projectName, messages, previousSnapshot });
+  const insight = await analyzeWithNvidiaNim({ projectName, messages, previousSnapshot });
   const validation = await validateInsight(client, insight, messages);
   const savedInsight = await saveInsight(client, { batchId: batch.id, insight, validation });
   let snapshot = null;
@@ -759,6 +751,7 @@ const runPortfolioProcessing = async () => {
 
 module.exports = {
   runPortfolioProcessing,
+  hasNvidiaApiKey,
   HEALTH_STATUS_RULES,
   INSIGHT_SCHEMA,
 };

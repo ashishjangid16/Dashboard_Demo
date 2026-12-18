@@ -13,3 +13,5 @@ Rohan: Nov 1 works. I will share the invite and ask their API contact to join.
 We missed the deadline for the Aurum API check, and this can risk the Axis Bank client meeting outcome if we do not close the open validation items before the Nov 1 checkpoint.
 
 Let's connect on the standup call at 7:00 PM
+
+Hi, Ashis here, want to share some updates on Aurum API, i have just added new feature regarding the customer login to renew the loan approvals.

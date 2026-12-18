@@ -1,14 +1,17 @@
 const fs = require('fs');
 const { MOCK_TEXT_FILE, seedMockSlackMessages } = require('./mockSlackSeeder');
-const { runPortfolioProcessing } = require('./portfolioProcessor');
+const {
+  runPortfolioProcessing,
+  hasNvidiaApiKey,
+} = require('./portfolioProcessor');
 
 let watcher = null;
 let debounceTimer = null;
 let processingQueue = Promise.resolve();
 
 const runSeedAndProcess = async (reason) => {
-  if (!process.env.OPENAI_API_KEY) {
-    console.log('Portfolio automation skipped: OPENAI_API_KEY is missing.');
+  if (!hasNvidiaApiKey()) {
+    console.log('Portfolio automation skipped: NVIDIA_API_KEY is missing.');
     return null;
   }
 

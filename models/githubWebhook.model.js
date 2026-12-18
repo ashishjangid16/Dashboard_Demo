@@ -245,6 +245,73 @@ const saveCommit = async (client, { commit, pushEventId, repositoryId, repositor
   );
 };
 
+const saveCommitCommentEvent = async (client, { rawEventId, repositoryId, payload }) => {
+  const comment = payload.comment;
+
+  if (!comment) {
+    throw new Error('GitHub commit_comment payload is missing comment data.');
+  }
+
+  const { rows } = await client.query(
+    `
+      INSERT INTO github_commit_comment_events (
+        webhook_event_id,
+        repository_id,
+        repository_full_name,
+        action,
+        comment_id,
+        commit_sha,
+        path,
+        position,
+        line,
+        body,
+        comment_url,
+        html_url,
+        author_login,
+        comment_created_at,
+        comment_updated_at
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+      ON CONFLICT (webhook_event_id)
+      DO UPDATE SET
+        repository_id = EXCLUDED.repository_id,
+        repository_full_name = EXCLUDED.repository_full_name,
+        action = EXCLUDED.action,
+        comment_id = EXCLUDED.comment_id,
+        commit_sha = EXCLUDED.commit_sha,
+        path = EXCLUDED.path,
+        position = EXCLUDED.position,
+        line = EXCLUDED.line,
+        body = EXCLUDED.body,
+        comment_url = EXCLUDED.comment_url,
+        html_url = EXCLUDED.html_url,
+        author_login = EXCLUDED.author_login,
+        comment_created_at = EXCLUDED.comment_created_at,
+        comment_updated_at = EXCLUDED.comment_updated_at
+      RETURNING id
+    `,
+    [
+      rawEventId,
+      repositoryId,
+      payload.repository?.full_name,
+      payload.action,
+      comment.id,
+      comment.commit_id,
+      comment.path,
+      comment.position,
+      comment.line,
+      comment.body,
+      comment.url,
+      comment.html_url,
+      comment.user?.login,
+      comment.created_at,
+      comment.updated_at,
+    ],
+  );
+
+  return rows[0];
+};
+
 const savePullRequestEvent = async (client, { rawEventId, repositoryId, payload }) => {
   const pullRequest = payload.pull_request;
 
@@ -344,6 +411,7 @@ const saveWebhookEvent = async ({ event, delivery, payload }) => {
     });
     let pushEvent = null;
     let pullRequestEvent = null;
+    let commitCommentEvent = null;
 
     if (event === 'push') {
       const branch = getBranchFromRef(payload.ref);
@@ -365,6 +433,14 @@ const saveWebhookEvent = async ({ event, delivery, payload }) => {
       }
     }
 
+    if (event === 'commit_comment') {
+      commitCommentEvent = await saveCommitCommentEvent(client, {
+        rawEventId: rawEvent.id,
+        repositoryId,
+        payload,
+      });
+    }
+
     if (event === 'pull_request') {
       pullRequestEvent = await savePullRequestEvent(client, {
         rawEventId: rawEvent.id,
@@ -379,6 +455,7 @@ const saveWebhookEvent = async ({ event, delivery, payload }) => {
       id: rawEvent.id,
       pushEventId: pushEvent?.id,
       pullRequestEventId: pullRequestEvent?.id,
+      commitCommentEventId: commitCommentEvent?.id,
     };
   } catch (error) {
     await client.query('ROLLBACK');
